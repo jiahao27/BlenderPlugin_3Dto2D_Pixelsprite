@@ -83,6 +83,7 @@ def main() -> None:
 
         high_count = verify_supersampling(output_dir / "supersampled")
         packed_count = verify_packed_normals(output_dir / "packed")
+        verify_albedo_occlusion(output_dir / "occlusion")
         total = count + batch_count + pixel_count + high_count + packed_count
         print(f"Sprite Baker smoke test passed: {total} files in {output_dir}")
     finally:
@@ -347,6 +348,77 @@ def verify_packed_normals(output_dir):
     if obj.material_slots[0].link != "OBJECT" or obj.material_slots[0].material != left or mesh.materials[1] != right:
         raise RuntimeError("Baking did not restore object and mesh materials.")
     return count
+
+
+def verify_albedo_occlusion(output_dir):
+    from sprite_baker.materials import albedo_materials, make_albedo_material
+
+    clear_scene()
+    output_dir.mkdir(parents=True)
+    scene = bpy.context.scene
+    scene.render.resolution_x = scene.render.resolution_y = 32
+    scene.render.resolution_percentage = 100
+    scene.render.use_compositing = False
+    scene.render.film_transparent = True
+    scene.render.dither_intensity = 0
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.look = "None"
+
+    camera_data = bpy.data.cameras.new("OcclusionCamera")
+    camera_data.type = "ORTHO"
+    camera_data.ortho_scale = 3
+    camera = bpy.data.objects.new("OcclusionCamera", camera_data)
+    scene.collection.objects.link(camera)
+    camera.location = (0, -6, 0)
+    camera.rotation_euler = (math.pi / 2, 0, 0)
+    scene.camera = camera
+
+    objects = []
+    for name, y, color in (("Foreground", -0.5, (0, 1, 0, 1)), ("Background", 0.5, (1, 0, 0, 1))):
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([(-1, y, -1), (1, y, -1), (1, y, 1), (-1, y, 1)], [], [(0, 1, 2, 3)])
+        obj = bpy.data.objects.new(name, mesh)
+        scene.collection.objects.link(obj)
+        material = bpy.data.materials.new(name)
+        material.use_nodes = True
+        material.surface_render_method = "DITHERED"
+        material.node_tree.nodes.clear()
+        group = bpy.data.node_groups.new(name, "ShaderNodeTree")
+        group.interface.new_socket(name="Surface", in_out="OUTPUT", socket_type="NodeSocketShader")
+        emission = group.nodes.new("ShaderNodeEmission")
+        emission.inputs["Color"].default_value = color
+        output = group.nodes.new("NodeGroupOutput")
+        group.links.new(emission.outputs[0], output.inputs[0])
+        shader = material.node_tree.nodes.new("ShaderNodeGroup")
+        shader.node_tree = group
+        output = material.node_tree.nodes.new("ShaderNodeOutputMaterial")
+        material.node_tree.links.new(shader.outputs[0], output.inputs["Surface"])
+        mesh.materials.append(material)
+        objects.append(obj)
+
+    # Check both source modes; transparent custom materials must not be forced
+    # opaque either. Copies are safe to discard without modifying source data.
+    source = objects[0].material_slots[0].material
+    for mode in ("DITHERED", "BLENDED"):
+        source.surface_render_method = mode
+        copied = make_albedo_material(source)
+        try:
+            if copied.surface_render_method != mode:
+                raise RuntimeError(f"Albedo changed the source render mode: {mode}")
+        finally:
+            bpy.data.materials.remove(copied)
+    source.surface_render_method = "DITHERED"
+
+    bpy.context.view_layer.update()
+    scene.render.filepath = str(output_dir / "reference.png")
+    bpy.ops.render.render(write_still=True)
+    reference = read_rgba_bytes(scene.render.filepath)
+    with albedo_materials(objects):
+        scene.render.filepath = str(output_dir / "albedo.png")
+        bpy.ops.render.render(write_still=True)
+    albedo = read_rgba_bytes(scene.render.filepath)
+    np.testing.assert_array_equal(albedo, reference)
+    np.testing.assert_array_equal(albedo[16, 16], [0, 255, 0, 255])
 
 
 def read_rgba_bytes(path):

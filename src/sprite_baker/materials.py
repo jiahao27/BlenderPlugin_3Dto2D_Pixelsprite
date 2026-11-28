@@ -69,14 +69,14 @@ def make_albedo_material(source):
             elif base:
                 emission.inputs["Color"].default_value = base.default_value
             links.new(emission.outputs["Emission"], output.inputs["Surface"])
-        mat.blend_method = "BLEND"
+        # Keep the copied material's depth/transparency mode. Forcing BLEND
+        # breaks occlusion on layered custom shaders (for example hair cards).
         return mat
 
     mat = bpy.data.materials.new("SBK_TMP_Albedo")
     mat.use_nodes = True
     color = source.diffuse_color if source else (1.0, 1.0, 1.0, 1.0)
     set_emission_tree(mat, color)
-    mat.blend_method = "BLEND"
     return mat
 
 
