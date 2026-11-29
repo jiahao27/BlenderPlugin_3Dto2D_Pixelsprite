@@ -5,9 +5,8 @@ from tempfile import TemporaryDirectory
 import bpy
 from mathutils import Vector
 
-from .atlas import build_sprite_atlas
 from .bake_image import process_render
-from .bake_options import enabled_passes, is_supersampled, output_size, packs_normal_mask, supersample_factor
+from .bake_options import enabled_passes, output_size, packs_normal_mask
 from .camera import configure_camera, make_camera, make_visible_bake_camera, object_bounds, pivot_for_item, rotate_objects
 from .image_processing import parse_palette
 from .materials import albedo_materials, mask_materials, normal_materials
@@ -66,8 +65,7 @@ class SpriteBaker:
                                 "pass_files": files,
                             }
                         )
-                atlas_files = self.write_atlases(output_root, item, action_name, metadata)
-                self.write_metadata(output_root, item, action_name, metadata, atlas_files)
+                self.write_metadata(output_root, item, action_name, metadata)
         return written
 
     def prepare_image_processing(self):
@@ -76,16 +74,9 @@ class SpriteBaker:
             raise ValueError("\n".join(errors))
 
         self.frame_size = output_size(self.settings)
-        self.sample_factor = supersample_factor(self.settings)
         self.palette_options = None
         if self.settings.use_albedo and self.settings.color_quantization == "FIXED":
             self.palette_options = {"palette": parse_palette(self.settings.fixed_palette)}
-        elif self.settings.use_albedo and self.settings.color_quantization == "KMEANS":
-            self.palette_options = {
-                "k": self.settings.kmeans_colors,
-                "max_iterations": self.settings.kmeans_iterations,
-                "seed": self.settings.kmeans_seed,
-            }
 
     def export_items(self):
         if self.settings.bake_mode == "CAMERA":
@@ -162,7 +153,7 @@ class SpriteBaker:
             return files
         finally:
             state.restore()
-            if self.settings.enable_pixel_bake and not is_supersampled(self.settings):
+            if self.settings.enable_pixel_bake:
                 remove_viewport_pixel_preview(self.scene)
             remove_temp_data()
 
@@ -181,8 +172,8 @@ class SpriteBaker:
         except TypeError:
             self.scene.render.engine = "BLENDER_EEVEE"
         width, height = self.frame_size
-        self.scene.render.resolution_x = width * self.sample_factor
-        self.scene.render.resolution_y = height * self.sample_factor
+        self.scene.render.resolution_x = width
+        self.scene.render.resolution_y = height
         self.scene.render.resolution_percentage = 100
         self.scene.render.film_transparent = True
         self.scene.render.image_settings.file_format = "PNG"
@@ -201,10 +192,6 @@ class SpriteBaker:
                 obj.hide_render = obj not in visible
 
     def configure_pixel_compositor(self):
-        if is_supersampled(self.settings):
-            # Use the unscaled render; the selected algorithm owns downsampling.
-            self.scene.render.use_compositing = False
-            return
         if not self.settings.enable_pixel_bake:
             return
         preview_scale = 1.0
@@ -220,7 +207,7 @@ class SpriteBaker:
     def render_pass(self, filepath, pass_id):
         render = self.scene.render
         palette_options = self.palette_options if pass_id == "ALBEDO" else None
-        needs_processing = self.sample_factor > 1 or palette_options is not None
+        needs_processing = palette_options is not None
         packed_normal = pass_id == "NORMAL" and packs_normal_mask(self.settings)
         previous_dither = render.dither_intensity
         if needs_processing or packed_normal:
@@ -237,8 +224,7 @@ class SpriteBaker:
                 render.filepath = str(source)
                 bpy.ops.render.render(write_still=True)
                 process_render(
-                    source, destination, self.frame_size, self.sample_factor, pass_id,
-                    self.settings.pixel_downsample_method, palette_options,
+                    source, destination, self.frame_size, palette_options,
                 )
                 destination.replace(filepath)
         finally:
@@ -362,35 +348,7 @@ class SpriteBaker:
             / frame_name(self.settings, item.name, action_name, direction.name, frame, pass_id)
         )
 
-    def write_atlases(self, output_root, item, action_name, frames):
-        if not self.settings.merge_atlas:
-            return []
-
-        atlas_files = []
-        for direction_name in sorted({entry["direction"] for entry in frames}):
-            direction_frames = [entry for entry in frames if entry["direction"] == direction_name]
-            for pass_id, pass_label in PASS_LABELS.items():
-                pass_files = [
-                    Path(file)
-                    for entry in direction_frames
-                    for file in entry["pass_files"]
-                    if len(Path(file).parts) >= 2 and Path(file).parts[-2] == pass_label
-                ]
-                if not pass_files:
-                    continue
-                source_paths = [output_root / file for file in pass_files]
-                atlas_name = f"{slugify(item.name)}_{slugify(action_name)}_{slugify(direction_name)}_{pass_label}_Atlas.png"
-                atlas_path = output_root / slugify(item.name) / slugify(action_name) / slugify(direction_name) / pass_label / atlas_name
-                atlas_info = build_sprite_atlas(source_paths, atlas_path)
-                if atlas_info is None:
-                    continue
-                atlas_info["file"] = str(atlas_path.relative_to(output_root))
-                atlas_info["pass"] = pass_label
-                atlas_info["direction"] = direction_name
-                atlas_files.append(atlas_info)
-        return atlas_files
-
-    def write_metadata(self, output_root, item, action_name, frames, atlas_files=None):
+    def write_metadata(self, output_root, item, action_name, frames):
         action_root = output_root / slugify(item.name) / slugify(action_name)
         action_root.mkdir(parents=True, exist_ok=True)
         data = {
@@ -401,7 +359,6 @@ class SpriteBaker:
             "item": item.name,
             "action": action_name,
             "directions": frames,
-            "atlas_files": atlas_files or [],
         }
         if packs_normal_mask(self.settings):
             data["normal_map_encoding"] = "XY_MASK_R"

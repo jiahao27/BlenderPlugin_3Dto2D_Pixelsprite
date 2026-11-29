@@ -77,14 +77,12 @@ def main() -> None:
         pixel_count = SpriteBaker(bpy.context).export_all()
         if pixel_count <= 0:
             raise RuntimeError("Pixel mode exported no files.")
-        atlases = list((output_dir / "pixel").rglob("*_Atlas.png"))
-        if len(atlases) < 3:
-            raise RuntimeError("Sprite atlas files were not generated for all enabled passes.")
-
-        high_count = verify_supersampling(output_dir / "supersampled")
+        if list(output_dir.rglob("*_Atlas.png")):
+            raise RuntimeError("Baking must only output individual frames.")
+        fixed_count = verify_fixed_palette(output_dir / "fixed")
         packed_count = verify_packed_normals(output_dir / "packed")
         verify_albedo_occlusion(output_dir / "occlusion")
-        total = count + batch_count + pixel_count + high_count + packed_count
+        total = count + batch_count + pixel_count + fixed_count + packed_count
         print(f"Sprite Baker smoke test passed: {total} files in {output_dir}")
     finally:
         addon.unregister()
@@ -147,7 +145,6 @@ def configure_camera_baker(cube, action, output_dir):
     settings.camera_animation_target = cube
     settings.camera_action = action
     settings.enable_pixel_bake = False
-    settings.merge_atlas = False
     reset_items(settings)
 
 
@@ -159,7 +156,6 @@ def configure_batch_baker(cube, action, output_dir):
     settings.frame_sampling = "FRAME_COUNT"
     settings.bake_frame_count = 3
     settings.enable_pixel_bake = False
-    settings.merge_atlas = False
     reset_items(settings)
     item = settings.export_items.add()
     item.name = "SmokeCube"
@@ -185,7 +181,6 @@ def configure_pixel_baker(cube, output_dir):
     settings.enable_pixel_bake = True
     settings.pixel_canvas_preset = "64"
     settings.pixel_grid_opacity = 0.42
-    settings.merge_atlas = True
     settings.direction_preset = "SINGLE"
     bpy.ops.sprite_baker.generate_directions()
     reset_items(settings)
@@ -207,9 +202,8 @@ def assert_unity_normal_map_encoding(path):
         bpy.data.images.remove(image)
 
 
-def verify_supersampling(output_dir):
+def verify_fixed_palette(output_dir):
     from sprite_baker.baker import SpriteBaker
-    from sprite_baker.validation import processing_errors
 
     scene = bpy.context.scene
     settings = scene.sprite_baker_settings
@@ -217,59 +211,35 @@ def verify_supersampling(output_dir):
     settings.pixel_canvas_preset = "CUSTOM"
     settings.resolution_x = 24
     settings.resolution_y = 20
-    settings.pixel_sampling = "SUPERSAMPLE"
-    settings.pixel_sample_factor = 3
-    settings.pixel_downsample_method = "TOP_LEFT"
+    settings.pixel_preview_scale = 1.0
     settings.color_quantization = "FIXED"
     settings.fixed_palette = "#1357AB, #F3AC62"
-    settings.pack_mask_in_normal = True
-
-    settings.use_albedo = False
-    settings.use_normal = False
-    if not processing_errors(settings):
-        raise RuntimeError("High sampling must reject MaskTex-only export.")
-    settings.use_albedo = True
-    settings.use_normal = True
+    # Legacy saved properties must not re-enable deleted functionality.
+    settings["pixel_sampling"] = 1
+    settings["pixel_sample_factor"] = 3
+    settings["merge_atlas"] = True
 
     render = scene.render
     original = (render.resolution_x, render.resolution_y, render.use_compositing, render.dither_intensity)
     count = SpriteBaker(bpy.context).export_all()
-    if count != 8 or list(output_dir.rglob("*MaskTex*.png")):
-        raise RuntimeError("High sampling must export both supported channels and skip MaskTex.")
+    if count != 12:
+        raise RuntimeError("Direct sampling must export all three channels.")
     if original != (render.resolution_x, render.resolution_y, render.use_compositing, render.dither_intensity):
         raise RuntimeError("Blender render settings were not restored.")
     data = json.loads(next(output_dir.rglob("metadata.json")).read_text(encoding="utf-8"))
-    if data["frame_size"] != [24, 20] or len(data["atlas_files"]) != 2 or "normal_map_encoding" in data:
-        raise RuntimeError("The metadata must record the final dimensions and both supported atlases.")
-    if any(entry["atlas_size"] != [48, 40] for entry in data["atlas_files"]):
-        raise RuntimeError("The atlases did not use the downsampled tile sizes.")
+    if data["frame_size"] != [24, 20] or "atlas_files" in data or list(output_dir.rglob("*_Atlas.png")):
+        raise RuntimeError("Only individual frames and frame metadata should be exported.")
     albedo = next(output_dir.rglob("*_Albedo.png"))
     normal = next(output_dir.rglob("*_NormalMap.png"))
     assert_unity_normal_map_encoding(normal)
     pixels = read_rgba_bytes(albedo)
     normal_pixels = read_rgba_bytes(normal)
     if pixels.shape != (20, 24, 4) or normal_pixels.shape != pixels.shape:
-        raise RuntimeError("Albedo and NormalMap did not export at the requested dimensions.")
+        raise RuntimeError("The output dimensions do not match the low-resolution canvas.")
     visible = pixels[..., 3] > 0
     colors = {tuple(rgb) for rgb in pixels[visible, :3]}
     if not colors or not colors <= {(19, 87, 171), (243, 172, 98)} or np.all(visible):
         raise RuntimeError(f"Unexpected fixed palette colors or coverage: {colors}")
-    atlas = read_rgba_bytes(next(output_dir.rglob("*_Albedo_Atlas.png")))
-    if atlas.shape != (40, 48, 4) or not {tuple(rgb) for rgb in atlas[atlas[..., 3] > 0, :3]} <= colors:
-        raise RuntimeError("The Albedo atlas did not preserve the fixed palette.")
-
-    settings.pixel_sampling = "DIRECT"
-    settings.pack_mask_in_normal = False
-    settings.color_quantization = "KMEANS"
-    settings.kmeans_colors = 1
-    files = SpriteBaker(bpy.context).render_preview()
-    if not any(path.endswith("_MaskTex.png") for path in files):
-        raise RuntimeError("Switching back to direct sampling must restore MaskTex.")
-    albedo_preview = next(path for path in files if path.endswith("_Albedo.png"))
-    pixels = read_rgba_bytes(output_dir / "_preview" / albedo_preview)
-    colors = np.unique(pixels[pixels[..., 3] > 0, :3], axis=0)
-    if pixels.shape != (20, 24, 4) or len(colors) != 1:
-        raise RuntimeError("Direct sampling K-means preview did not output a one-color Albedo.")
     return count
 
 
@@ -332,14 +302,13 @@ def verify_packed_normals(output_dir):
         raise RuntimeError("Packed encoding must be documented even without a separate MaskTex.")
 
     normal = next(path for path in output_dir.rglob("*_NormalMap.png") if "_preview" not in path.parts)
-    atlas = next(output_dir.rglob("*_NormalMap_Atlas.png"))
     packed = read_rgba_bytes(normal)
     np.testing.assert_array_equal(packed[..., 3], regular[..., 3])
     np.testing.assert_allclose(packed[..., :2].astype(int), regular[..., :2].astype(int), atol=1, rtol=0)
     height, width = packed.shape[:2]
     if tuple(packed[height // 2, [width // 4, width * 3 // 4], 2]) != (64, 191):
         raise RuntimeError("Packed mask values were assigned to the wrong faces.")
-    for image in (packed, read_rgba_bytes(atlas)):
+    for image in (packed,):
         blue = set(image[..., 2][image[..., 3] == 255].tolist())
         if blue != {64, 191}:
             raise RuntimeError(f"Packed B did not preserve material/object mask weights: {blue}")
@@ -347,6 +316,24 @@ def verify_packed_normals(output_dir):
         raise RuntimeError("Baking changed the mesh face material indices.")
     if obj.material_slots[0].link != "OBJECT" or obj.material_slots[0].material != left or mesh.materials[1] != right:
         raise RuntimeError("Baking did not restore object and mesh materials.")
+    # Verify the material slot selected in the sidebar controls its own faces.
+    settings.pack_mask_in_normal = False
+    settings.use_albedo = False
+    settings.use_normal = False
+    settings.use_mask = True
+    bpy.context.view_layer.objects.active = obj
+    obj.active_material_index = 0
+    obj.active_material.sprite_baker_mask.r = 1.0
+    obj.active_material.sprite_baker_mask.g = 0.0
+    obj.active_material_index = 1
+    obj.active_material.sprite_baker_mask.enabled = True
+    obj.active_material.sprite_baker_mask.r = 0.0
+    obj.active_material.sprite_baker_mask.g = 1.0
+    files = SpriteBaker(bpy.context).render_preview()
+    mask_path = next(path for path in files if path.endswith("_MaskTex.png"))
+    pixels = read_rgba_bytes(output_dir / "_preview" / mask_path)
+    np.testing.assert_array_equal(pixels[height // 2, width // 4, :3], [255, 0, 0])
+    np.testing.assert_array_equal(pixels[height // 2, width * 3 // 4, :3], [0, 255, 0])
     return count
 
 

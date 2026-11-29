@@ -148,11 +148,6 @@ class SBK_Settings(bpy.types.PropertyGroup):
     pixels_per_unit: bpy.props.FloatProperty(name="每单位像素", default=100.0, min=0.01)
     output_dir: bpy.props.StringProperty(name="输出目录", subtype="DIR_PATH", default="//sprite_bake")
     naming_template: bpy.props.StringProperty(name="命名模板", default="{item}_{action}_{direction}_{frame}_{pass}")
-    merge_atlas: bpy.props.BoolProperty(
-        name="合并为大图",
-        description="导出序列帧后，按通道和方向生成对应 Sprite Sheet；质数帧数会跳过合并并给出提醒",
-        default=False,
-    )
     camera_mode: bpy.props.EnumProperty(
         name="相机模式",
         items=(
@@ -234,27 +229,9 @@ class SBK_Settings(bpy.types.PropertyGroup):
         ),
         default="LOCK_ACTION",
     )
-    enable_pixel_bake: bpy.props.BoolProperty(name="启用像素烘焙", default=False, update=update_enable_pixel_bake)
-    pixel_sampling: bpy.props.EnumProperty(
-        name="空间采样",
-        items=(
-            ("DIRECT", "低采样 · 直接渲染", "以目标画布尺寸直接渲染"),
-            ("SUPERSAMPLE", "高采样 · 渲染后降采样", "放大渲染尺寸，再按块降采样至目标画布"),
-        ),
-        default="DIRECT",
-    )
-    pixel_sample_factor: bpy.props.IntProperty(
-        name="高采样倍数", description="渲染宽高分别乘以该整数倍", default=2, min=2, max=8,
-    )
-    pixel_downsample_method: bpy.props.EnumProperty(
-        name="Albedo 降采样",
-        items=(
-            ("CENTER", "中心最近邻", "取最接近块中心的可见像素颜色"),
-            ("TOP_LEFT", "左上角", "取最接近块左上角的可见像素颜色"),
-            ("AVERAGE", "面积平均", "按 Alpha 加权，对线性颜色求平均"),
-            ("MODE", "颜色众数", "取块内出现次数最多的可见 RGB 颜色"),
-        ),
-        default="AVERAGE",
+    enable_pixel_bake: bpy.props.BoolProperty(
+        name="启用像素烘焙", description="像素烘焙为低采样烘焙法",
+        default=False, update=update_enable_pixel_bake,
     )
     pixel_preview_scale: bpy.props.FloatProperty(
         name="像素颗粒度",
@@ -293,7 +270,6 @@ class SBK_Settings(bpy.types.PropertyGroup):
         items=(
             ("NONE", "关闭", "直接导出 Albedo"),
             ("FIXED", "指定调色板", "映射到用户指定的最近颜色"),
-            ("KMEANS", "自动调色板 · K-means", "逐帧使用标准 K-means 学习调色板"),
         ),
         default="NONE",
     )
@@ -301,9 +277,6 @@ class SBK_Settings(bpy.types.PropertyGroup):
         name="HEX 颜色", description="填写六位 HEX 颜色，用逗号或空格分隔",
         default="#202030, #63546B, #D28570, #F4D8AE",
     )
-    kmeans_colors: bpy.props.IntProperty(name="颜色数 K", default=16, min=1, max=256)
-    kmeans_iterations: bpy.props.IntProperty(name="最大迭代次数", default=20, min=1, max=100)
-    kmeans_seed: bpy.props.IntProperty(name="随机种子", default=0, min=0)
     use_normal: bpy.props.BoolProperty(name="NormalMap", default=True)
     unity_2d_normal_map: bpy.props.BoolProperty(
         name="按 Unity 2D 法线坐标导出",

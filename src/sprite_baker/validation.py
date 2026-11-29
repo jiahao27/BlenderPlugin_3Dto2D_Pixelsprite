@@ -2,8 +2,7 @@ from pathlib import Path
 
 import bpy
 
-from .atlas import is_prime
-from .bake_options import MAX_SUPERSAMPLE_PIXELS, enabled_passes, is_supersampled, output_size, supersample_factor
+from .bake_options import enabled_passes, output_size
 from .image_processing import parse_palette
 
 
@@ -69,19 +68,11 @@ def validate_settings(context, preview=False):
 def processing_errors(settings):
     errors = []
     if not enabled_passes(settings):
-        if is_supersampled(settings):
-            errors.append("高采样至少需要启用 Albedo 或 NormalMap；MaskTex 暂不支持高采样。")
-        else:
-            errors.append("至少需要启用一个导出通道。")
+        errors.append("至少需要启用一个导出通道。")
 
     width, height = output_size(settings)
-    if width <= 0 or height <= 0:
-        errors.append("分辨率必须大于 0。")
-    factor = supersample_factor(settings)
-    if min(width, height) > 0 and min(width, height) * factor < 4:
-        errors.append("Blender 渲染宽高至少为 4 像素，请提高画布分辨率或采样倍数。")
-    if factor > 1 and width * height * factor ** 2 > MAX_SUPERSAMPLE_PIXELS:
-        errors.append(f"高采样渲染尺寸 {width * factor} × {height * factor} 超过 16,777,216 像素，请降低分辨率或倍数。")
+    if min(width, height) < 4:
+        errors.append("Blender 渲染宽高至少为 4 像素，请提高画布分辨率。")
 
     if settings.use_albedo and settings.color_quantization == "FIXED":
         try:
@@ -89,62 +80,6 @@ def processing_errors(settings):
         except ValueError as exc:
             errors.append(f"Albedo 调色板无效：{exc}")
     return errors
-
-
-def processing_warnings(settings):
-    warnings = []
-    if is_supersampled(settings) and settings.use_mask:
-        warnings.append("高采样模式将跳过 MaskTex；切回低采样可恢复遮罩导出。")
-    if is_supersampled(settings) and settings.use_normal and settings.pack_mask_in_normal:
-        warnings.append("高采样暂不支持法线遮罩打包，本次输出普通 NormalMap。")
-    return warnings
-
-
-def atlas_warnings(context):
-    settings = context.scene.sprite_baker_settings
-    warnings = []
-
-    if settings.bake_mode == "CAMERA":
-        count = sampled_frame_count(settings, settings.frame_start, max(settings.frame_start, settings.frame_end))
-        if is_prime(count):
-            warnings.append(atlas_prime_message(settings, f"相机烘焙将导出 {count} 帧"))
-        return warnings
-
-    for item in settings.export_items:
-        if item.animation_mode == "STATIC":
-            count = sampled_frame_count(settings, item.frame_start, max(item.frame_start, item.frame_end))
-            if is_prime(count):
-                warnings.append(atlas_prime_message(settings, f"烘焙目标“{item.name}”的静态序列将导出 {count} 帧"))
-            continue
-
-        for slot in item.actions:
-            action = slot.action
-            if action is None:
-                continue
-            if item.use_action_frame_range:
-                start, end = action.frame_range
-                frame_start = int(round(start))
-                frame_end = int(round(end))
-            else:
-                frame_start = item.frame_start
-                frame_end = max(item.frame_start, item.frame_end)
-            count = sampled_frame_count(settings, frame_start, frame_end)
-            if is_prime(count):
-                warnings.append(atlas_prime_message(settings, f"动作“{action.name}”将导出 {count} 帧"))
-
-    return warnings
-
-
-def sampled_frame_count(settings, frame_start, frame_end):
-    if settings.frame_sampling == "FRAME_COUNT":
-        return max(1, settings.bake_frame_count)
-    return len(range(frame_start, frame_end + 1, settings.frame_step))
-
-
-def atlas_prime_message(settings, prefix):
-    if settings.merge_atlas:
-        return f"{prefix}；这是质数，无法按当前规则合并为大图，本次将只输出序列帧。"
-    return f"{prefix}；这是质数，之后难以按当前规则合并为大图。"
 
 
 def parse_custom_directions(value):

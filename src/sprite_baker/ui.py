@@ -1,6 +1,6 @@
 import bpy
 
-from .bake_options import is_supersampled, output_size, packs_normal_mask
+from .bake_options import output_size, packs_normal_mask
 from .validation import get_active_item
 
 
@@ -38,7 +38,6 @@ class SBK_PT_project_settings(bpy.types.Panel):
         layout.prop(settings, "bake_mode", expand=True)
         layout.prop(settings, "output_dir")
         layout.prop(settings, "naming_template")
-        layout.prop(settings, "merge_atlas")
         row = layout.row(align=True)
         row.prop(settings, "resolution_x")
         row.prop(settings, "resolution_y")
@@ -179,7 +178,6 @@ class SBK_PT_pixel_effect(bpy.types.Panel):
         col = layout.column(align=True)
         col.enabled = settings.enable_pixel_bake
         col.prop(settings, "pixel_canvas_preset")
-        col.prop(settings, "pixel_sampling")
         if settings.pixel_canvas_preset == "CUSTOM":
             row = col.row(align=True)
             row.prop(settings, "resolution_x")
@@ -187,17 +185,7 @@ class SBK_PT_pixel_effect(bpy.types.Panel):
         else:
             width, height = output_size(settings)
             col.label(text=f"当前画布：{width} x {height}")
-        if is_supersampled(settings):
-            col.prop(settings, "pixel_sample_factor")
-            width, height = output_size(settings)
-            factor = settings.pixel_sample_factor
-            col.label(text=f"渲染尺寸：{width * factor} × {height * factor}")
-            method_row = col.row()
-            method_row.enabled = settings.use_albedo
-            method_row.prop(settings, "pixel_downsample_method")
-            col.label(text="法线按向量平均并归一化")
-            col.label(text="用“预览当前帧”查看降采样结果", icon="INFO")
-        elif settings.pixel_canvas_preset == "CUSTOM":
+        if settings.pixel_canvas_preset == "CUSTOM":
             col.prop(settings, "pixel_preview_scale")
             row = col.row(align=True)
             row.prop(settings, "pixel_preview_offset_x", text="X")
@@ -208,7 +196,7 @@ class SBK_PT_pixel_effect(bpy.types.Panel):
         grid_row.operator("sprite_baker.refresh_pixel_grid", text="刷新栅格")
         grid_row.operator("sprite_baker.clear_pixel_grid", text="清理栅格")
         row = layout.row(align=True)
-        row.enabled = settings.enable_pixel_bake and not is_supersampled(settings)
+        row.enabled = settings.enable_pixel_bake
         row.operator("sprite_baker.setup_viewport_pixel_preview", text="设置像素预览")
         row.operator("sprite_baker.update_viewport_preview_resolution", text="更新")
         remove_row = layout.row()
@@ -233,26 +221,15 @@ class SBK_PT_passes(bpy.types.Panel):
         color_options.prop(settings, "color_quantization")
         if settings.color_quantization == "FIXED":
             color_options.prop(settings, "fixed_palette")
-        elif settings.color_quantization == "KMEANS":
-            color_options.prop(settings, "kmeans_colors")
-            color_options.prop(settings, "kmeans_iterations")
-            color_options.prop(settings, "kmeans_seed")
         layout.prop(settings, "use_normal")
         normal_options = layout.column(align=True)
         normal_options.enabled = settings.use_normal
         normal_options.prop(settings, "unity_2d_normal_map")
         normal_options.prop(settings, "normal_map_edge_padding")
-        packing = normal_options.row()
-        packing.enabled = not is_supersampled(settings)
-        packing.prop(settings, "pack_mask_in_normal")
+        normal_options.prop(settings, "pack_mask_in_normal")
         if packs_normal_mask(settings):
             normal_options.label(text="B 存储遮罩 R，需自定义着色器读取", icon="INFO")
-        if is_supersampled(settings):
-            mask = layout.row()
-            mask.enabled = False
-            mask.label(text="MaskTex（高采样下不可用）", icon="INFO")
-        else:
-            layout.prop(settings, "use_mask")
+        layout.prop(settings, "use_mask")
         layout.prop(settings, "unity_names")
 
 
@@ -267,14 +244,31 @@ class SBK_PT_mask_assignment(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.object
-        if obj is not None:
-            layout.label(text=f"物体：{obj.name}")
-            draw_mask(layout, obj.sprite_baker_mask)
-        mat = obj.active_material if obj is not None else None
+        if obj is None or obj.type != "MESH":
+            layout.label(text="请选择要设置遮罩的网格物体。", icon="INFO")
+            return
+        layout.label(text=f"物体：{obj.name}")
+        box = layout.box()
+        box.label(text="物体默认遮罩")
+        draw_mask(box, obj.sprite_baker_mask)
+        if not obj.material_slots:
+            layout.label(text="物体没有材质槽，将使用物体默认遮罩。", icon="INFO")
+            return
+        layout.label(text="选择材质槽")
+        layout.template_list(
+            "MATERIAL_UL_matslots", "sprite_baker_mask", obj, "material_slots",
+            obj, "active_material_index", rows=min(6, max(2, len(obj.material_slots))),
+        )
+        mat = obj.active_material
         if mat is not None:
-            layout.separator()
-            layout.label(text=f"材质：{mat.name}")
-            draw_mask(layout, mat.sprite_baker_mask)
+            box = layout.box()
+            box.label(text=f"材质遮罩：{mat.name}")
+            draw_mask(box, mat.sprite_baker_mask)
+            box.label(text="启用后覆盖物体默认值")
+            if mat.users > 1:
+                box.label(text="共享材质：设置影响所有使用它的物体", icon="INFO")
+        else:
+            layout.label(text="当前材质槽为空，将使用物体默认遮罩。", icon="INFO")
 
 
 class SBK_PT_preview_export(bpy.types.Panel):
